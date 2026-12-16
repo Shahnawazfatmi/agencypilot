@@ -1,0 +1,56 @@
+# Whole stack on one server: PostgreSQL + API + background worker + dashboard.
+#   cp backend/.env.example backend/.env   (fill in secrets)
+#   docker compose up --build
+#   Dashboard: http://localhost:3000   API docs: http://localhost:8000/docs
+# In production put an HTTPS reverse proxy in front (e.g. Caddy): the dashboard on your domain,
+# and /api/v1/webhooks/meta routed to the api service so Meta can deliver leads.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: agencypilot
+      POSTGRES_PASSWORD: agencypilot
+      POSTGRES_DB: agencypilot
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agencypilot"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: ./backend
+    env_file: ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg://agencypilot:agencypilot@db:5432/agencypilot
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    build: ./backend
+    env_file: ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg://agencypilot:agencypilot@db:5432/agencypilot
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      - api
+
+  web:
+    build: ./frontend
+    environment:
+      # The dashboard talks to the API server-side over the internal network; the browser never sees the API token.
+      BACKEND_URL: http://api:8000
+      # Session cookies are HTTPS-only in production. Set "false" ONLY to test over plain http on a LAN address.
+      # COOKIE_SECURE: "false"
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+volumes:
+  pgdata:

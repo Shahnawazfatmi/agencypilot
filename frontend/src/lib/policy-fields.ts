@@ -1,0 +1,32 @@
+// Which policy fields the rules form edits, and how each value is parsed.
+export type FieldKind = "number" | "optional_number" | "integer" | "boolean" | "list" | "text";
+
+export const POLICY_FIELDS: Record<string, FieldKind> = {
+  daily_spend_limit: "optional_number",
+  "performance.target_cpl": "number",
+  "performance.max_cpl": "number",
+  "performance.target_qualified_cpl": "optional_number",
+  "performance.min_spend_before_action": "number",
+  "performance.min_leads_for_cpl_decision": "integer",
+  "performance.evaluation_window_days": "integer",
+  "performance.min_reviewed_leads_for_quality": "integer",
+  "performance.cpl_spike_percent": "number",
+  "performance.scale_when_cpl_below_target_percent": "number",
+  "performance.pause_when_cpl_above_max_percent": "number",
+  "performance.fatigue_frequency": "number",
+  "performance.fatigue_ctr_drop_percent": "number",
+  "performance.max_junk_rate_percent": "number",
+  "budget.max_increase_percent": "number",
+  "budget.max_decrease_percent": "number",
+  "budget.max_actions_per_day": "integer",
+  "budget.cooldown_hours": "integer",
+  "budget.min_daily_budget": "number",
+  "leads.duplicate_window_days": "integer",
+  "leads.allowed_cities": "list",
+  "leads.phone_country": "text",
+  "safety.automation_enabled": "boolean",
+  "safety.kill_switch": "boolean",
+  "safety.allow_adset_pause": "boolean",
+  "safety.allow_adset_resume": "boolean",
+  "safety.allow_budget_changes": "boolean",
+};

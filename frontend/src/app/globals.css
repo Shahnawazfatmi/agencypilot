@@ -1,0 +1,46 @@
+@import "tailwindcss";
+
+/* Design tokens. Status colours are reserved for state (never reused for series or decoration)
+   and always appear with an icon + label, never colour alone. */
+@theme {
+  --color-ink: #0b0b0b;
+  --color-muted: #5b5b5b;
+  --color-faint: #8a8a8a;
+  --color-line: #e7e7e7;
+  --color-baseline: #c2c2c2;
+  --color-surface: #ffffff;
+  --color-canvas: #f6f7f9;
+
+  --color-accent: #1f5fd1;
+  --color-accent-hover: #184ba6;
+  --color-accent-soft: #eaf1fd;
+
+  --color-good: #0aac23;
+  --color-good-text: #006c10;
+  --color-good-soft: #e9f8ec;
+  --color-warning: #fbb315;
+  --color-warning-text: #7a5200;
+  --color-warning-soft: #fff6e0;
+  --color-serious: #f18a59;
+  --color-critical: #dc3c3d;
+  --color-critical-text: #a32020;
+  --color-critical-soft: #fdecec;
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+html {
+  color-scheme: light;
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "tnum" 1; /* aligned figures in tables */
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
