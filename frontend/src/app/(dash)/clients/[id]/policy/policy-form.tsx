@@ -62,6 +62,16 @@ const SECTIONS: { title: string; description: string; fields: Field[] }[] = [
     ],
   },
   {
+    title: "Locations",
+    description: "When one region inside an ad set is flagged as much worse than the rest of that ad set.",
+    fields: [
+      { path: "locations.enabled", label: "Check results by location", kind: "boolean" },
+      { path: "locations.min_spend_per_location", label: "Judge a location only after spending", unit: "₹ in the window" },
+      { path: "locations.cpl_ratio_to_flag", label: "Flag when its cost per lead is at least", unit: "× the rest of the ad set", step: "0.1", help: "1.2 to 10." },
+      { path: "locations.protected_locations", label: "Never suggest excluding", kind: "text", help: "Comma separated, e.g. the state where the project is." },
+    ],
+  },
+  {
     title: "Safety switches",
     description: "Every change still needs a person to approve it (required in this version).",
     fields: [

@@ -5,8 +5,13 @@ import uuid
 from cryptography.fernet import Fernet
 
 _tmp = tempfile.mkdtemp(prefix="agencypilot-tests-")
+# SQLite by default; TEST_DATABASE_URL runs the suite on PostgreSQL (see docker-compose.sandbox.yml).
+_db_url = os.environ.get("TEST_DATABASE_URL") or f"sqlite:///{_tmp}/test.db"
+if "test" not in _db_url.rsplit("/", 1)[-1]:
+    # Every test drops and recreates all tables: refuse anything that isn't clearly a throwaway database.
+    raise RuntimeError("TEST_DATABASE_URL must name a throwaway database containing 'test'")
 os.environ.update(
-    DATABASE_URL=f"sqlite:///{_tmp}/test.db",
+    DATABASE_URL=_db_url,
     ENCRYPTION_KEY=Fernet.generate_key().decode(),
     META_APP_SECRET="test-app-secret",
     META_MODE="fake",

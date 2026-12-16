@@ -8,9 +8,11 @@ than a fixed "pause if CPL > X" rule:
   * compares against history, not only a fixed number
   * uses qualified leads (sales team feedback) when available
   * suggests a likely cause (fatigue, form/offer problem, junk traffic)
+  * finds a location that wastes money inside an otherwise healthy ad set
 """
 from dataclasses import dataclass, field
 
+from app.agents.locations import LocationAssessment, LocationStats, assess_locations
 from app.agents.metrics import AdSetMetrics
 from app.policy.schema import ClientPolicyModel
 
@@ -46,7 +48,27 @@ def _rs(x: float | None) -> str:
     return "n/a" if x is None else f"Rs {x:,.0f}"
 
 
-def evaluate_adset(cur: AdSetMetrics, base: AdSetMetrics | None, policy: ClientPolicyModel) -> list[Finding]:
+def location_findings(cur: AdSetMetrics, assessment: LocationAssessment, ev: dict) -> list[Finding]:
+    out = []
+    for x in assessment.flagged:
+        share = (x.share_of_spend or 0) * 100
+        if x.leads:
+            title = f"{cur.name}: {x.location} costs {_rs(x.cpl)} per lead vs {_rs(x.rest_cpl)} elsewhere"
+        else:
+            title = f"{cur.name}: {_rs(x.spend)} spent in {x.location}, 0 leads"
+        detail = (f"{x.location} took {share:.0f}% of the spend ({_rs(x.spend)}) but brought {x.leads} lead(s); "
+                  f"at the cost of the rest of this ad set it should have brought about {x.expected_leads:.0f}. "
+                  "Meta estimates location from where people were, so check the lead-form cities too.")
+        out.append(Finding("location_underperforming", "warning", title, detail, {
+            **ev, "location": x.location, "location_spend": round(x.spend, 2), "location_leads": x.leads,
+            "location_cpl": round(x.cpl, 2) if x.cpl else None, "rest_cpl": round(x.rest_cpl, 2),
+            "expected_leads": round(x.expected_leads, 1), "share_of_spend_pct": round(share, 1),
+            "wasted_spend": round(x.wasted_spend or 0, 2), "p_value": round(x.p_value, 4)}))
+    return out
+
+
+def evaluate_adset(cur: AdSetMetrics, base: AdSetMetrics | None, policy: ClientPolicyModel,
+                   locations: list[LocationStats] | None = None) -> list[Finding]:
     p = policy.performance
     ev = {
         "spend": round(cur.spend, 2), "leads": cur.leads, "cpl": round(cur.cpl, 2) if cur.cpl else None,
@@ -132,7 +154,11 @@ def evaluate_adset(cur: AdSetMetrics, base: AdSetMetrics | None, policy: ClientP
                                     "Replace the creative rather than cutting budget.",
                                     {**ev, "ctr_drop_percent": round(drop, 1)}))
 
-    # 6. Efficient and stable -> candidate to scale
+    # 6. One location much worse than the rest of the ad set (Meta's region numbers)
+    if locations:
+        findings.extend(location_findings(cur, assess_locations(locations, cur.leads, policy), ev))
+
+    # 7. Efficient and stable -> candidate to scale
     bad = {"spend_no_leads", "cpl_above_max", "high_junk_rate", "poor_lead_quality", "cpl_spike", "suspected_junk"}
     if not bad.intersection(f.code for f in findings) and enough_leads and cur.cpl:
         good_cpl = cur.cpl <= p.target_cpl * p.scale_when_cpl_below_target_percent / 100

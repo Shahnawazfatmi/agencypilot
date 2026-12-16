@@ -33,13 +33,11 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.core.db import Base, engine  # noqa: E402
 from app.main import app  # noqa: E402
-from app.meta.fake import get_fake_world  # noqa: E402
+from app.meta.fake import REGION_CITIES, apportion, get_fake_world  # noqa: E402
 from app.meta.webhooks import sign  # noqa: E402
 
 FIRST = ["Rahul", "Priya", "Amit", "Neha", "Vikram", "Anjali", "Rohan", "Kavya", "Arjun", "Sneha", "Karan", "Pooja"]
 LAST = ["Sharma", "Verma", "Gupta", "Singh", "Mehta", "Iyer", "Reddy", "Nair", "Kapoor", "Joshi"]
-CITIES = {"act_1001": ["Gurgaon", "Noida", "Delhi"], "act_1002": ["Delhi", "Pune", "Mumbai"],
-          "act_1003": ["Jaipur"]}
 
 
 def hr(title: str) -> None:
@@ -103,8 +101,12 @@ def main() -> None:
             continue
         prof = world.profile(adset_id)
         recent = sum(world.daily.get((adset_id, today - timedelta(days=d)), {}).get("leads", 0) for d in range(1, 8))
-        for _ in range(min(recent, 25)):
-            junk = rng.random() < prof.junk_rate
+        # Leads come from each region in proportion to Meta's numbers; weak regions send more junk.
+        counts = apportion(min(recent, 25), [r[2] for r in prof.regions])
+        regions = [r for r, n in zip(prof.regions, counts) for _ in range(n)]
+        rng.shuffle(regions)
+        for region, _, _, junk_factor in regions:
+            junk = rng.random() < min(prof.junk_rate * junk_factor, 0.95)
             name = f"{rng.choice(FIRST)} {rng.choice(LAST)}"
             phone = f"+91 9{rng.randint(100000000, 999999999)}"
             if junk:
@@ -113,7 +115,7 @@ def main() -> None:
                 if kind == "test":
                     name = "test lead"
             fields = [{"name": "full_name", "values": [name]}, {"name": "phone_number", "values": [phone]},
-                      {"name": "city", "values": [rng.choice(CITIES[adset["account_id"]])]}]
+                      {"name": "city", "values": [rng.choice(REGION_CITIES[region])]}]
             created = datetime.combine(today - timedelta(days=rng.randint(1, 7)), time(rng.randint(8, 21)),
                                        tzinfo=timezone.utc)
             ad_id = f"{adset_id}{rng.choice([1, 2])}"
@@ -136,7 +138,8 @@ def main() -> None:
             p = world.profile(prof["id"])
             if rng.random() > 0.8:
                 continue  # 20% not reviewed yet
-            if lead["is_junk_suspected"] or rng.random() < p.junk_rate * 0.5:
+            factor = next((r[3] for r in p.regions if lead["city"] in REGION_CITIES[r[0]]), 1.0)
+            if lead["is_junk_suspected"] or rng.random() < p.junk_rate * 0.5 * factor:
                 status = "junk"
             else:
                 status = "qualified" if rng.random() < p.qualify_rate / max(1 - p.junk_rate, 0.1) else "contacted"
@@ -153,6 +156,16 @@ def main() -> None:
                 print(f"  [{x['severity']:<8}] {x['title']}")
         print(f"\n  Daily report ({out['report']['generated_by']}):")
         print("  " + out["report"]["text"].replace("\n", "\n  "))
+
+    hr("7b. Location check: where the money goes (Meta regions) vs where leads say they are")
+    bp = clients["act_1002"]["id"]
+    perf = api.get(f"/api/v1/clients/{bp}/performance", headers=H).json()
+    print(f"  BrightPath, {'region':<16}{'spend':>10}{'leads':>7}{'CPL':>8}  flagged in")
+    for loc in perf["locations"]:
+        cpl = f"{loc['cpl']:,.0f}" if loc["cpl"] else "-"
+        print(f"  {'':<11}{loc['location']:<16}{loc['spend']:>10,.0f}{loc['leads']:>7}{cpl:>8}  "
+              f"{', '.join(loc['flagged_in']) or '-'}")
+    print("  Lead-form cities:", ", ".join(f"{c['city']} {c['leads']} ({c['junk']} junk)" for c in perf["lead_cities"]))
 
     hr("8. Dashboard (last 7 days)")
     d = api.get("/api/v1/dashboard", headers=H).json()

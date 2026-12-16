@@ -52,7 +52,8 @@ def test_cpl_spike_cut_and_efficient_scale(api, agency, db):
     assert "cpl_spike" in cut.finding_codes
     inc = [r for r in recs["2011"] if r.action_type == "update_budget"][0]
     assert inc.params["daily_budget"] == 330000
-    assert "2013" not in recs  # steady ad set: no action
+    # Steady ad set overall: no pause or budget change, only its weak region is pointed out.
+    assert [(r.action_type, r.params.get("location")) for r in recs["2013"]] == [("advice", "Karnataka")]
 
 
 def test_insufficient_data_and_paused_get_no_action(api, agency, db):

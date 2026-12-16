@@ -20,13 +20,15 @@ router = APIRouter(tags=["agents"])
 class RunIn(BaseModel):
     sync: bool = True
     report: bool = False
+    investigate: bool = False  # also let the Investigator agent look into new problems (AI calls)
 
 
 @router.post("/agents/run/{client_id}")
 def run_agents(client_id: uuid.UUID, body: RunIn, user: CurrentUser = Depends(require_roles(*APPROVER_ROLES)),
                db: Session = Depends(get_db)):
     get_client_for_user(db, user, client_id)
-    return run_client_cycle(db, user.agency_id, client_id, sync=body.sync, report=body.report, trigger="manual")
+    return run_client_cycle(db, user.agency_id, client_id, sync=body.sync, report=body.report,
+                            investigate=body.investigate, trigger="manual")
 
 
 @router.get("/agents/runs")

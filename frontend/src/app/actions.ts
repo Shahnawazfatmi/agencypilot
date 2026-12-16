@@ -11,7 +11,7 @@ import { redirect } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
 import { POLICY_FIELDS } from "@/lib/policy-fields";
 import { clearSession, setSession } from "@/lib/session";
-import type { ActionState, GatewayResult, Lead, Policy } from "@/lib/types";
+import type { ActionState, GatewayResult, Investigation, Lead, Policy } from "@/lib/types";
 
 async function attempt(fn: () => Promise<string>, echo?: Record<string, string>): Promise<ActionState> {
   try {
@@ -110,6 +110,15 @@ export async function runAgents(clientId: string): Promise<ActionState> {
     if (typeof res.optimize?.skipped === "string") return `Analysis skipped: ${res.optimize.skipped}.`;
     const created = res.optimize?.recommendations_created?.length ?? 0;
     return `Agents finished: ${created} new suggestion(s).`;
+  });
+}
+
+export async function investigateAdset(clientId: string, adsetId: string): Promise<ActionState> {
+  // Real AI calls (usually 2-4). The backend enforces INVESTIGATOR_MAX_PER_DAY, so repeated clicks are capped.
+  return attempt(async () => {
+    const inv = await api<Investigation>(`/clients/${clientId}/adsets/${adsetId}/investigate`, { method: "POST" });
+    if (inv.status !== "completed") return `The AI could not finish: ${inv.error ?? "unknown error"}.`;
+    return `Diagnosis: ${inv.root_cause_label} (${inv.confidence} confidence).`;
   });
 }
 

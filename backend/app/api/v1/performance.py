@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.agents.locations import assess_locations, lead_cities, location_metrics, merge_locations
 from app.agents.metrics import compute_adset_metrics, evaluation_windows, totals
 from app.agents.monitor import evaluate_adset
 from app.core.db import get_db
@@ -24,12 +25,20 @@ def client_performance(client_id: uuid.UUID, days: int = Query(7, ge=1, le=90),
     (cs, ce), (bs, be) = evaluation_windows(days)
     cur = compute_adset_metrics(db, user.agency_id, client.id, cs, ce)
     base = compute_adset_metrics(db, user.agency_id, client.id, bs, be)
+    geo = location_metrics(db, user.agency_id, client.id, cs, ce)
     adsets = []
+    flagged_in: dict[str, list[str]] = {}
     for adset_id, m in sorted(cur.items(), key=lambda kv: -kv[1].spend):
-        findings = evaluate_adset(m, base.get(adset_id), policy)
+        findings = evaluate_adset(m, base.get(adset_id), policy, geo.get(adset_id))
         b = base.get(adset_id)
+        assessed = assess_locations(geo.get(adset_id, []), m.leads, policy)
+        for x in assessed.flagged:
+            if m.is_active and not m.is_learning:
+                flagged_in.setdefault(x.location, []).append(m.name)
         adsets.append({
             **m.to_dict(),
+            "locations": [x.to_dict() for x in assessed.locations],
+            "location_note": assessed.note,
             "baseline": {"spend": round(b.spend, 2), "leads": b.leads, "cpl": round(b.cpl, 2) if b.cpl else None,
                          "ctr": round(b.ctr, 4) if b.ctr else None} if b else None,
             "findings": [{"code": f.code, "severity": f.severity, "title": f.title, "detail": f.detail}
@@ -42,6 +51,10 @@ def client_performance(client_id: uuid.UUID, days: int = Query(7, ge=1, le=90),
                     "target_qualified_cpl": policy.performance.target_qualified_cpl},
         "totals": totals(list(cur.values())), "baseline_totals": totals(list(base.values())),
         "adsets": adsets,
+        "locations": [{**x.to_dict(), "flagged_in": flagged_in.get(x.location, [])}
+                      for x in merge_locations(list(geo.values()))],
+        "lead_cities": lead_cities(db, user.agency_id, client.id, cs, ce),
+        "protected_locations": policy.locations.protected_locations,
     }
 
 

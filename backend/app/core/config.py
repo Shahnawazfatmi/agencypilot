@@ -40,6 +40,15 @@ class Settings(BaseSettings):
     anthropic_model: str = "claude-opus-5-5"
     llm_max_calls_per_day: int = 20  # hard cap across all clients; beyond it reports use the template
 
+    # Investigator agent (AI decides which data to check; read-only; OpenAI only)
+    investigator_enabled: bool = True
+    investigator_auto: bool = True  # investigate new problems found by the scheduled 3-hourly check
+    investigator_max_per_day: int = 5  # hard cap on investigations (auto + manual) across all clients
+    investigator_cooldown_hours: int = 24  # auto: don't re-investigate the same ad set sooner
+    investigator_max_steps: int = 6  # AI rounds per investigation; the last round must give a diagnosis
+    investigator_max_input_tokens: int = 60000  # per investigation; beyond it the AI must conclude
+    investigator_reasoning_effort: str = "low"
+
     # Notifications (all optional; falls back to logging)
     slack_webhook_url: str = ""
     smtp_host: str = ""

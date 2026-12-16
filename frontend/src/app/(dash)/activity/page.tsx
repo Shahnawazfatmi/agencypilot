@@ -33,6 +33,10 @@ function runSummary(r: AgentRun): string {
   if (Array.isArray(s.recommendations_created)) parts.push(`${s.recommendations_created.length} suggestion(s)`);
   if (typeof s.adsets_evaluated === "number") parts.push(`${s.adsets_evaluated} ad sets checked`);
   if (typeof s.generated_by === "string") parts.push(s.generated_by === "llm" ? "written by AI" : "template");
+  if (r.agent === "investigator" && typeof s.adset === "string") {
+    parts.push(`${s.adset}: ${humanize(String(s.root_cause ?? s.status ?? ""))}`);
+    if (typeof s.llm_calls === "number") parts.push(`${s.llm_calls} AI call(s)`);
+  }
   for (const k of ["campaigns", "adsets", "insight_rows", "leads_new"]) if (typeof s[k] === "number") parts.push(`${s[k]} ${humanize(k).toLowerCase()}`);
   return parts.join(" · ") || "–";
 }

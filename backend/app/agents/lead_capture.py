@@ -11,7 +11,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.agents.lead_quality import assess_lead, mask, mask_name, parse_field_data
+from app.agents.lead_quality import assess_lead, mask, mask_name, normalize_city, parse_field_data
 from app.core.audit import audit
 from app.core.config import get_settings
 from app.core.crypto import decrypt_json, encrypt_json
@@ -120,6 +120,7 @@ def store_lead(db: Session, acct: AdAccount, raw: dict, page_id: str | None = No
         meta_adset_id=str(raw.get("adset_id")) if raw.get("adset_id") else None,
         meta_campaign_id=raw.get("campaign_id"),
         field_data_ciphertext=encrypt_json(raw.get("field_data") or []),
+        city=normalize_city(parsed.city),
         phone_hash=quality.phone_hash,
         email_hash=quality.email_hash,
         quality_flags=quality.flags,
@@ -150,6 +151,19 @@ def alert_sales(db: Session, lead: Lead) -> None:
         f"{who}\nAd set: {adset.name if adset else lead.meta_adset_id}\nCity: {parsed.city or '-'}"
         f"{flags}\n{s.dashboard_url}/leads/{lead.id}",
     )
+
+
+def backfill_lead_cities(db: Session, limit: int = 2000) -> int:
+    """Fill Lead.city for leads stored before that column existed. Safe to run repeatedly."""
+    leads = db.scalars(select(Lead).where(Lead.city.is_(None)).limit(limit)).all()
+    for lead in leads:
+        try:
+            data = decrypt_json(lead.field_data_ciphertext) if lead.field_data_ciphertext else []
+        except Exception:  # unreadable (for example encrypted with an old key): don't retry forever
+            data = []
+        lead.city = normalize_city(parse_field_data(data).city)
+    db.commit()
+    return len(leads)
 
 
 def retry_unmapped(db: Session, max_attempts: int = 10) -> int:

@@ -4,6 +4,7 @@ Turns monitor findings into ranked, evidence-backed recommendations. It never to
 Meta: a human approves, then the Safety Gateway re-checks everything and executes.
 Replaces: deciding by hand what to pause, cut or scale every day.
 """
+import hashlib
 import math
 import uuid
 from datetime import date, timedelta
@@ -11,6 +12,7 @@ from datetime import date, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.agents.locations import location_metrics
 from app.agents.metrics import AdSetMetrics, compute_adset_metrics, evaluation_windows
 from app.agents.monitor import Finding, evaluate_adset
 from app.core.audit import audit
@@ -121,12 +123,12 @@ def _proposals_for(m: AdSetMetrics, adset: AdSet, findings: list[Finding], polic
             })
     elif wants_cut and not budget:
         out.append(_advice(m, codes, evidence, "Budget is set at campaign level (CBO) or lifetime budget - "
-                           "adjust it manually in Ads Manager. " + reasons))
+                           "adjust it manually in Ads Manager. " + reasons, topic="manual_budget"))
 
     if "efficient" in codes and s.allow_budget_changes:
         if not budget:
             out.append(_advice(m, codes, evidence, "Efficient, but budget is at campaign level - consider "
-                               "raising the campaign budget manually."))
+                               "raising the campaign budget manually.", topic="manual_budget"))
         else:
             new = _round_down(budget * (1 + b.max_increase_percent / 100))
             delta = new - budget
@@ -145,20 +147,58 @@ def _proposals_for(m: AdSetMetrics, adset: AdSet, findings: list[Finding], polic
                 })
             elif delta > 0:
                 out.append(_advice(m, codes, evidence, "Efficient, but the client's daily spend limit has no "
-                                   "headroom. Raise the limit or move budget from a weaker ad set."))
+                                   "headroom. Raise the limit or move budget from a weaker ad set.",
+                                   topic="no_headroom"))
 
     if "creative_fatigue" in codes:
         f = next(x for x in findings if x.code == "creative_fatigue")
-        out.append(_advice(m, codes, evidence, f.detail, title=f"Refresh the creative in '{m.name}'"))
+        out.append(_advice(m, codes, evidence, f.detail, title=f"Refresh the creative in '{m.name}'",
+                           topic="refresh_creative"))
     if "suspected_junk" in codes:
         f = next(x for x in findings if x.code == "suspected_junk")
-        out.append(_advice(m, codes, evidence, f.detail, title=f"Review leads from '{m.name}'"))
+        out.append(_advice(m, codes, evidence, f.detail, title=f"Review leads from '{m.name}'", topic="review_leads"))
+    for f in findings:
+        if f.code != "location_underperforming":
+            continue
+        loc = f.evidence["location"]
+        waste_per_day = f.evidence["wasted_spend"] / max(m.days_with_data, 1)
+        out.append(_advice(
+            m, codes, {**evidence, "metrics": f.evidence}, f"{f.detail} AgencyPilot can't change targeting yet: "
+            "remove this region in Ads Manager, or move it to its own ad set with a smaller budget.",
+            title=exclude_location_title(loc, m.name), topic=location_topic(loc),
+            params={"location": loc, "dimension": "region"}, impact=round(waste_per_day, 2)))
     return out
 
 
-def _advice(m: AdSetMetrics, codes: set[str], evidence: dict, reason: str, title: str | None = None) -> dict:
-    return {"action_type": "advice", "params": {}, "title": title or f"Check '{m.name}'", "reason": reason,
-            "impact": None, "priority": 0.0, "codes": sorted(codes), "evidence": evidence}
+def location_topic(location: str) -> str:
+    return f"exclude_location:{location.strip().lower()}"
+
+
+def exclude_location_title(location: str, adset_name: str) -> str:
+    return f"Exclude {location} from '{adset_name}'"
+
+
+def _advice(m: AdSetMetrics, codes: set[str], evidence: dict, reason: str, title: str | None = None, *,
+            topic: str = "check", params: dict | None = None, impact: float | None = None) -> dict:
+    """A suggestion for a person (no Meta change). `topic` tells suggestions on one ad set apart."""
+    return {"action_type": "advice", "params": {"topic": topic, **(params or {})},
+            "title": title or f"Check '{m.name}'", "reason": reason,
+            "impact": impact, "priority": 0.0, "codes": sorted(codes), "evidence": evidence}
+
+
+def advice_key(client_id, adset_id, topic: str, window_end: date) -> str:
+    digest = hashlib.sha256(topic.encode()).hexdigest()[:12]
+    return f"{client_id}:{adset_id}:advice:{digest}:{window_end.isoformat()}"
+
+
+def open_advice(db: Session, adset_id: uuid.UUID, topic: str, title: str | None = None) -> Recommendation | None:
+    """A suggestion on the same subject that is still waiting (matched by topic, or by title for older rows)."""
+    for r in db.scalars(select(Recommendation).where(
+            Recommendation.adset_id == adset_id, Recommendation.status.in_(("pending", "info")),
+            Recommendation.action_type == "advice").order_by(Recommendation.created_at.desc())).all():
+        if (r.params or {}).get("topic") == topic or (title is not None and r.title == title):
+            return r
+    return None
 
 
 def run_monitor_and_optimize(
@@ -178,6 +218,7 @@ def run_monitor_and_optimize(
     (cs, ce), (bs, be) = evaluation_windows(policy.performance.evaluation_window_days, today)
     current = compute_adset_metrics(db, agency_id, client_id, cs, ce)
     baseline = compute_adset_metrics(db, agency_id, client_id, bs, be)
+    geo = location_metrics(db, agency_id, client_id, cs, ce)
 
     headroom = None
     if policy.daily_spend_limit:
@@ -185,7 +226,7 @@ def run_monitor_and_optimize(
 
     findings_out, proposals = [], []
     for adset_id, m in current.items():
-        findings = evaluate_adset(m, baseline.get(adset_id), policy)
+        findings = evaluate_adset(m, baseline.get(adset_id), policy, geo.get(adset_id))
         if findings:
             findings_out.append({"adset": m.name, "adset_id": str(adset_id),
                                  "findings": [{"code": f.code, "severity": f.severity, "title": f.title,
@@ -200,11 +241,16 @@ def run_monitor_and_optimize(
     created, skipped = [], []
     for prop, m, adset in proposals:
         actionable = prop["action_type"] in EXECUTABLE
-        key = f"{client_id}:{adset.id}:{prop['action_type']}:{ce.isoformat()}"
+        if actionable:
+            key = f"{client_id}:{adset.id}:{prop['action_type']}:{ce.isoformat()}"
+            pending_same = db.scalar(select(Recommendation.id).where(
+                Recommendation.adset_id == adset.id, Recommendation.status.in_(("pending", "info")),
+                Recommendation.action_type == prop["action_type"]))
+        else:  # several suggestions can wait on one ad set, one per topic
+            topic = prop["params"]["topic"]
+            key = advice_key(client_id, adset.id, topic, ce)
+            pending_same = open_advice(db, adset.id, topic, prop["title"])
         exists = db.scalar(select(Recommendation.id).where(Recommendation.idempotency_key == key))
-        pending_same = db.scalar(select(Recommendation.id).where(
-            Recommendation.adset_id == adset.id, Recommendation.status.in_(("pending", "info")),
-            Recommendation.action_type == prop["action_type"]))
         if exists or pending_same:
             skipped.append({"title": prop["title"], "why": "already proposed"})
             continue

@@ -3,7 +3,19 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1 import admin, agents, auth, clients, leads, meta, performance, policies, recommendations, webhooks
+from app.api.v1 import (
+    admin,
+    agents,
+    auth,
+    clients,
+    investigations,
+    leads,
+    meta,
+    performance,
+    policies,
+    recommendations,
+    webhooks,
+)
 from app.core.config import get_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -28,7 +40,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for r in (auth, clients, meta, webhooks, performance, leads, policies, recommendations, agents, admin):
+for r in (auth, clients, meta, webhooks, performance, leads, policies, recommendations, agents, investigations,
+          admin):
     app.include_router(r.router, prefix="/api/v1")
 
 

@@ -47,6 +47,21 @@ class LeadRules(BaseModel):
     allowed_cities: list[str] = Field(default_factory=list, description="Empty = any city")
 
 
+class LocationRules(BaseModel):
+    """When a location inside an ad set is flagged as much more expensive than the rest of it."""
+
+    enabled: bool = True
+    min_spend_per_location: float = Field(
+        1000, ge=0, description="Judge a location only after this much spend on it in the window"
+    )
+    cpl_ratio_to_flag: float = Field(
+        1.8, ge=1.2, le=10, description="Flag when its CPL is at least this many times the rest of the ad set"
+    )
+    protected_locations: list[str] = Field(
+        default_factory=list, description="Never suggest excluding these (for example where the project is)"
+    )
+
+
 class SafetyRules(BaseModel):
     automation_enabled: bool = True  # agents may analyse and recommend
     kill_switch: bool = False  # blocks every execution for this client
@@ -64,6 +79,7 @@ class ClientPolicyModel(BaseModel):
     performance: PerformanceRules = Field(default_factory=PerformanceRules)
     budget: BudgetRules = Field(default_factory=BudgetRules)
     leads: LeadRules = Field(default_factory=LeadRules)
+    locations: LocationRules = Field(default_factory=LocationRules)
     safety: SafetyRules = Field(default_factory=SafetyRules)
 
     @model_validator(mode="after")

@@ -11,8 +11,8 @@ services:
       POSTGRES_USER: agencypilot
       POSTGRES_PASSWORD: agencypilot
       POSTGRES_DB: agencypilot
-    ports:
-      - "5432:5432"
+    # No published port: only the api and worker reach the database, over Docker's internal network.
+    # (Publishing 5432 would expose it to the internet on a cloud server; Docker bypasses the host firewall.)
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -26,7 +26,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://agencypilot:agencypilot@db:5432/agencypilot
     ports:
-      - "8000:8000"
+      # Only this machine: the HTTPS reverse proxy forwards /api/v1/webhooks/meta here.
+      - "127.0.0.1:8000:8000"
     depends_on:
       db:
         condition: service_healthy

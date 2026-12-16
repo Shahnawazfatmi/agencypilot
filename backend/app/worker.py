@@ -2,7 +2,8 @@
 
 Schedule (starting values - tune to account volume and Meta rate limits):
   * every 60 min   : sync all mapped ad accounts
-  * every 3 hours  : monitor + optimize every client (after a fresh sync)
+  * every 3 hours  : monitor + optimize every client, then the Investigator agent looks into
+                     new problems (AI; capped by INVESTIGATOR_MAX_PER_DAY, 24h cooldown per ad set)
   * daily at 08:00 : daily summary per client (Slack/email)
   * every 30 min   : retry unmapped/failed lead webhooks, expire stale recommendations
 """
@@ -10,7 +11,7 @@ import logging
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 
-from app.agents.lead_capture import retry_unmapped
+from app.agents.lead_capture import backfill_lead_cities, retry_unmapped
 from app.agents.optimizer import expire_stale_recommendations
 from app.agents.pipeline import clients_with_accounts, run_all_clients
 from app.agents.reporting import generate_daily_report
@@ -30,8 +31,8 @@ def job_sync() -> None:
 
 def job_optimize() -> None:
     with SessionLocal() as db:
-        n = run_all_clients(db, sync=False)
-        log.info("Monitor/optimize done for %d clients", n)
+        n = run_all_clients(db, sync=False, investigate=True)
+        log.info("Monitor/optimize/investigate done for %d clients", n)
 
 
 def job_daily_reports() -> None:
@@ -48,8 +49,10 @@ def job_housekeeping() -> None:
     with SessionLocal() as db:
         retried = retry_unmapped(db)
         expired = expire_stale_recommendations(db)
-        if retried or expired:
-            log.info("Housekeeping: %d leads recovered, %d recommendations expired", retried, expired)
+        cities = backfill_lead_cities(db)
+        if retried or expired or cities:
+            log.info("Housekeeping: %d leads recovered, %d recommendations expired, %d lead cities filled",
+                     retried, expired, cities)
 
 
 def main() -> None:

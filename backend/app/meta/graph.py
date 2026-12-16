@@ -30,6 +30,7 @@ ADSET_FIELDS = (
 AD_FIELDS = "id,name,adset_id,campaign_id,status,effective_status,creative{id}"
 INSIGHT_FIELDS = "campaign_id,adset_id,ad_id,spend,impressions,reach,clicks,frequency,actions"
 LEAD_FIELDS = "id,created_time,ad_id,adset_id,campaign_id,form_id,field_data,is_organic"
+GEO_INSIGHT_FIELDS = "adset_id,spend,impressions,reach,clicks,actions"
 
 AUTH_CODES = {190, 102, 10, 200}
 RATE_LIMIT_CODES = {4, 17, 32, 613, 80000, 80003, 80004, 80014}
@@ -130,6 +131,21 @@ class GraphMetaClient:
         params = {
             "level": level,
             "fields": INSIGHT_FIELDS,
+            "time_increment": 1,
+            "time_range": json.dumps({"since": since.isoformat(), "until": until.isoformat()}),
+        }
+        return self._get_all(f"{account_id}/insights", params)
+
+    def get_geo_insights(self, account_id: str, since: date, until: date) -> list[dict]:
+        """Daily ad-set rows split by region (each row carries a "region" field).
+
+        Meta estimates the region from where people were. Check with a real account which metrics
+        come back with this breakdown: if lead actions are missing, the location rules stay quiet.
+        """
+        params = {
+            "level": "adset",
+            "fields": GEO_INSIGHT_FIELDS,
+            "breakdowns": "region",
             "time_increment": 1,
             "time_range": json.dumps({"since": since.isoformat(), "until": until.isoformat()}),
         }

@@ -56,6 +56,24 @@ def parse_field_data(field_data: list[dict] | None) -> ParsedLead:
     return ParsedLead(first(NAME_KEYS), first(PHONE_KEYS), first(EMAIL_KEYS), first(CITY_KEYS), answers)
 
 
+CITY_ALIASES = {
+    "gurugram": "Gurgaon", "bengaluru": "Bangalore", "bombay": "Mumbai", "new delhi": "Delhi",
+    "navi mumbai": "Mumbai", "greater noida": "Noida", "mysuru": "Mysore", "calcutta": "Kolkata",
+    "madras": "Chennai", "poona": "Pune",
+}
+
+
+def normalize_city(raw: str | None) -> str:
+    """Lead-form city in one spelling: "  gurugram," -> "Gurgaon". Returns "" when there is no answer."""
+    text = re.sub(r"\s+", " ", str(raw or "")).strip(" .,;:-_/\\'\"")
+    if not text:
+        return ""
+    key = text.lower()
+    if key in CITY_ALIASES:
+        return CITY_ALIASES[key]
+    return text.title()[:100]
+
+
 def normalize_phone(raw: str | None, country: str = "IN") -> str | None:
     """Return a normalized phone, or None if it does not look valid."""
     if not raw:

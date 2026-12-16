@@ -190,6 +190,32 @@ class DailyInsight(Base):
     fetched_at: Mapped[datetime] = _created()
 
 
+class GeoInsight(Base):
+    """Spend and leads per ad set per day per location (Meta's `region` breakdown).
+
+    The location is where Meta *estimates* people were, not what the ad set targets, and it can
+    differ from the city a lead types into the form. Kept separate from DailyInsight so the
+    ad-set totals the rules use are never double counted.
+    """
+
+    __tablename__ = "geo_insights"
+    __table_args__ = (UniqueConstraint("ad_account_id", "meta_adset_id", "date", "dimension", "location"),)
+    id: Mapped[uuid.UUID] = _id()
+    agency_id: Mapped[uuid.UUID] = _agency_fk()
+    ad_account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ad_accounts.id"), index=True)
+    adset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("ad_sets.id"), index=True)
+    meta_adset_id: Mapped[str] = mapped_column(String(100))
+    date: Mapped[date] = mapped_column(Date, index=True)
+    dimension: Mapped[str] = mapped_column(String(20), default="region")  # region (later: country, city)
+    location: Mapped[str] = mapped_column(String(200))
+    spend: Mapped[float] = mapped_column(Numeric(18, 4), default=0)
+    impressions: Mapped[int] = mapped_column(BigInteger, default=0)
+    reach: Mapped[int] = mapped_column(BigInteger, default=0)
+    clicks: Mapped[int] = mapped_column(BigInteger, default=0)
+    leads: Mapped[int] = mapped_column(BigInteger, default=0)
+    fetched_at: Mapped[datetime] = _created()
+
+
 # ---------------------------------------------------------------- leads
 class Lead(Base):
     __tablename__ = "leads"
@@ -206,6 +232,9 @@ class Lead(Base):
     meta_adset_id: Mapped[str | None] = mapped_column(String(120))
     meta_campaign_id: Mapped[str | None] = mapped_column(String(120))
     field_data_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    # City typed into the lead form, normalised ("Gurugram" -> "Gurgaon"), kept in plain text so
+    # results can be counted by city without decrypting every lead. "" = the form had no city answer.
+    city: Mapped[str | None] = mapped_column(String(100))
     phone_hash: Mapped[str | None] = mapped_column(String(64), index=True)
     email_hash: Mapped[str | None] = mapped_column(String(64), index=True)
     quality_flags: Mapped[list | None] = mapped_column(JSONType)
@@ -272,6 +301,46 @@ class AgentRun(Base):
     completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
+class Investigation(Base):
+    """One run of the Investigator agent: the AI chose which data to check, then gave a diagnosis.
+
+    Read-only: it never changes anything on Meta. An actionable proposal becomes a normal
+    pending Recommendation that a person approves and the Safety Gateway re-checks.
+    """
+
+    __tablename__ = "investigations"
+    id: Mapped[uuid.UUID] = _id()
+    agency_id: Mapped[uuid.UUID] = _agency_fk()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("clients.id"), index=True)
+    adset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ad_sets.id"), index=True)
+    agent_run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("agent_runs.id"))
+    trigger: Mapped[str] = mapped_column(String(20), default="auto")  # auto|manual
+    trigger_codes: Mapped[list] = mapped_column(JSONType, default=list)  # monitor findings that started it
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    status: Mapped[str] = mapped_column(String(20), default="running", index=True)  # running|completed|failed
+    root_cause: Mapped[str | None] = mapped_column(String(60))
+    confidence: Mapped[str | None] = mapped_column(String(10))  # low|medium|high
+    summary: Mapped[str | None] = mapped_column(Text)
+    evidence: Mapped[list | None] = mapped_column(JSONType)
+    recommended_action: Mapped[str | None] = mapped_column(String(40))
+    action_params: Mapped[dict | None] = mapped_column(JSONType)
+    expected_impact: Mapped[str | None] = mapped_column(Text)
+    watch_next: Mapped[str | None] = mapped_column(Text)
+    outcome: Mapped[str | None] = mapped_column(Text)  # what happened to the proposal
+    recommendation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    steps: Mapped[list] = mapped_column(JSONType, default=list)  # the agent's trace: tool, arguments, result
+    codes: Mapped[dict] = mapped_column(JSONType, default=dict)  # code -> real name, as used in this run
+    model: Mapped[str | None] = mapped_column(String(100))
+    llm_calls: Mapped[int] = mapped_column(Integer, default=0)
+    tool_calls: Mapped[int] = mapped_column(Integer, default=0)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cached_input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime] = _created()
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
 class Recommendation(Base):
     """An action proposed by the Optimization Agent. Nothing changes on Meta until approved."""
 
@@ -280,6 +349,7 @@ class Recommendation(Base):
     agency_id: Mapped[uuid.UUID] = _agency_fk()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("clients.id"), index=True)
     agent_run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("agent_runs.id"))
+    investigation_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("investigations.id"))
     ad_account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ad_accounts.id"))
     adset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("ad_sets.id"), index=True)
     # pause_adset | resume_adset | update_budget | advice

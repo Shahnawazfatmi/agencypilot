@@ -1,12 +1,13 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { runAgents, writeDailyReport } from "@/app/actions";
+import { investigateAdset, runAgents, writeDailyReport } from "@/app/actions";
 import { ActionButton } from "@/components/client-ui";
+import { ConfidenceBadge } from "@/components/investigation-ui";
 import { ReportText } from "@/components/report-text";
 import { Badge, Card, EmptyState, PageHeader, Skeleton, StatTile, btnSecondary, td, tdNum, th, thNum, type Delta, type Tone } from "@/components/ui";
 import { api, APPROVER_ROLES, getMe } from "@/lib/api";
 import { change, dateTime, money, moneyCompact, num, pct, shortDate } from "@/lib/format";
-import type { Client, Finding, Performance, Report } from "@/lib/types";
+import type { AdSetPerf, Client, Finding, Investigation, InvestigatorStatus, Performance, Report } from "@/lib/types";
 
 export const metadata = { title: "Client" };
 
@@ -14,6 +15,161 @@ type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ days?: s
 
 const SEVERITY: Record<Finding["severity"], Tone> = { critical: "critical", warning: "warning", info: "info", positive: "good" };
 const WINDOWS = [7, 14, 30];
+const PROBLEM: Finding["severity"][] = ["critical", "warning"];
+
+/** Latest AI investigation of this ad set, and a button to start one when something is wrong. */
+function AiCell({ a, inv, clientId, canInvestigate }: { a: AdSetPerf; inv?: Investigation; clientId: string; canInvestigate: boolean }) {
+  const hasProblem = a.findings.some((f) => PROBLEM.includes(f.severity));
+  return (
+    <div className="mt-2 space-y-1.5 text-xs">
+      {inv && (
+        <Link href={`/investigations/${inv.id}`} className="flex flex-wrap items-center gap-1.5 text-accent hover:underline">
+          {inv.status === "completed" ? (
+            <>
+              <span>
+                AI: {inv.root_cause_label}
+                {inv.action_label && <> → {inv.action_label}</>}
+              </span>
+              <ConfidenceBadge confidence={inv.confidence} />
+            </>
+          ) : inv.status === "failed" ? (
+            <span>AI investigation failed</span>
+          ) : (
+            <span>AI investigating…</span>
+          )}
+        </Link>
+      )}
+      {inv && <div className="text-muted">{inv.trigger === "auto" ? "Checked automatically" : "Checked"} {dateTime(inv.started_at)}</div>}
+      {canInvestigate && hasProblem && (
+        <ActionButton action={investigateAdset.bind(null, clientId, a.adset_id)} pendingText="AI investigating… (up to a minute)">
+          {inv ? "Investigate again" : "Ask AI why"}
+        </ActionButton>
+      )}
+    </div>
+  );
+}
+
+/** Share of spend as text plus a thin bar (the text carries the value; the bar is only a visual aid). */
+function ShareBar({ share }: { share: number | null }) {
+  const value = Math.max(0, Math.min(share ?? 0, 1));
+  return (
+    <div className="flex items-center justify-end gap-2">
+      <span>{pct(share, 0)}</span>
+      <div className="h-1.5 w-14 rounded-full bg-accent-soft" aria-hidden="true">
+        <div className="h-1.5 rounded-full bg-accent" style={{ width: `${Math.round(value * 100)}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/** Where the money went (Meta regions) next to where leads say they are (lead-form city). */
+function LocationsCard({ perf, clientId }: { perf: Performance; clientId: string }) {
+  const regions = perf.locations ?? [];
+  const cities = perf.lead_cities ?? [];
+  const isProtected = new Set((perf.protected_locations ?? []).map((p) => p.trim().toLowerCase()));
+  return (
+    <Card
+      title="Locations"
+      description={
+        <>
+          Regions are Meta&apos;s estimate of where people were when they saw the ads; cities are what leads typed in the form. A region is flagged
+          only when it costs far more per lead than the rest of the same ad set, after enough spend, and the gap is too big to be luck.
+          {perf.protected_locations?.length ? <> Never suggested for exclusion: {perf.protected_locations.join(", ")}.</> : null}
+        </>
+      }
+      actions={
+        <Link href={`/clients/${clientId}/policy`} className={btnSecondary}>
+          Location rules
+        </Link>
+      }
+    >
+      {regions.length === 0 && cities.length === 0 ? (
+        <EmptyState title="No location numbers in this window">They arrive with the next sync.</EmptyState>
+      ) : (
+        <div className="-mx-5 -my-4 grid divide-y divide-line lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+          <div className="overflow-x-auto">
+            <h3 className="px-3 pt-3 text-sm font-medium">
+              Where the money went <span className="font-normal text-muted">· Meta regions, all ad sets</span>
+            </h3>
+            {regions.length === 0 ? (
+              <p className="px-3 py-4 text-sm text-muted">No region numbers yet.</p>
+            ) : (
+              <table className="w-full text-sm">
+                <thead className="border-b border-line">
+                  <tr>
+                    <th className={th}>Region</th>
+                    <th className={`${thNum} whitespace-nowrap`}>Share of spend</th>
+                    <th className={thNum}>Spend</th>
+                    <th className={thNum}>Leads</th>
+                    <th className={thNum}>CPL</th>
+                    <th className={th}>Check</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {regions.map((r) => (
+                    <tr key={r.location}>
+                      <td className={td}>
+                        <div className="font-medium">{r.location}</div>
+                        {isProtected.has(r.location.trim().toLowerCase()) && <div className="text-xs text-muted">Protected</div>}
+                      </td>
+                      <td className={tdNum}>
+                        <ShareBar share={r.share_of_spend} />
+                      </td>
+                      <td className={tdNum}>{money(r.spend)}</td>
+                      <td className={tdNum}>{num(r.leads)}</td>
+                      <td className={tdNum}>{money(r.cpl)}</td>
+                      <td className={`${td} min-w-40`}>
+                        {r.flagged_in.length ? (
+                          <Badge tone="warning">Much worse in {r.flagged_in.join(", ")}</Badge>
+                        ) : (
+                          <span className="text-muted">–</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <h3 className="px-3 pt-3 text-sm font-medium">
+              Where leads say they are <span className="font-normal text-muted">· lead-form city</span>
+            </h3>
+            {cities.length === 0 ? (
+              <p className="px-3 py-4 text-sm text-muted">No leads in this window.</p>
+            ) : (
+              <table className="w-full text-sm">
+                <thead className="border-b border-line">
+                  <tr>
+                    <th className={th}>City</th>
+                    <th className={thNum}>Leads</th>
+                    <th className={thNum}>Reviewed</th>
+                    <th className={thNum}>Qualified</th>
+                    <th className={thNum}>Junk</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {cities.map((c) => (
+                    <tr key={c.city}>
+                      <td className={`${td} font-medium`}>{c.city}</td>
+                      <td className={tdNum}>{num(c.leads)}</td>
+                      <td className={tdNum}>{num(c.reviewed)}</td>
+                      <td className={tdNum}>{num(c.qualified)}</td>
+                      <td className={tdNum}>
+                        {num(c.junk)}
+                        {c.junk_rate != null && <div className="text-xs text-muted">{pct(c.junk_rate, 0)} of reviewed</div>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
 
 export default function ClientPage({ params, searchParams }: Props) {
   return (
@@ -39,13 +195,18 @@ async function ClientView({ params, searchParams }: Props) {
   const { days: rawDays } = await searchParams;
   const days = WINDOWS.includes(Number(rawDays)) ? Number(rawDays) : 7;
 
-  const [me, client, perf, reports] = await Promise.all([
+  const [me, client, perf, reports, investigations, aiStatus] = await Promise.all([
     getMe(),
     api<Client>(`/clients/${id}`),
     api<Performance>(`/clients/${id}/performance?days=${days}`),
     api<Report[]>(`/clients/${id}/reports?limit=1`),
+    api<Investigation[]>(`/investigations?client_id=${id}&limit=100`),
+    api<InvestigatorStatus>("/investigations/status"),
   ]);
   const canAct = APPROVER_ROLES.includes(me.role);
+  const latestInv = new Map<string, Investigation>();
+  for (const inv of investigations) if (!latestInv.has(inv.adset_id)) latestInv.set(inv.adset_id, inv);
+  const canInvestigate = canAct && aiStatus.available;
   const t = perf.totals;
   const b = perf.baseline_totals;
   const lastSync = client.ad_accounts?.map((a) => a.last_synced_at).filter(Boolean).sort().at(-1) ?? null;
@@ -112,7 +273,17 @@ async function ClientView({ params, searchParams }: Props) {
           <StatTile label="Click-through rate" value={pct(t.ctr, 2)} delta={delta(t.ctr, b.ctr)} />
         </div>
 
-        <Card title="Ad sets" description="What each agent sees. Findings use your rules; ad sets in Meta's learning phase are left alone.">
+        <Card
+          title="Ad sets"
+          description={
+            <>
+              What each agent sees. Findings use your rules; ad sets in Meta&apos;s learning phase are left alone. AI investigations:{" "}
+              {aiStatus.available
+                ? `${aiStatus.used_last_24h} of ${aiStatus.max_per_day} used in the last 24 hours.`
+                : (aiStatus.reason ?? "unavailable.")}
+            </>
+          }
+        >
           {perf.adsets.length === 0 ? (
             <EmptyState title="No ad set data in this window">Link an ad account in Settings, then run a sync.</EmptyState>
           ) : (
@@ -169,6 +340,7 @@ async function ClientView({ params, searchParams }: Props) {
                               ))}
                             </ul>
                           )}
+                          <AiCell a={a} inv={latestInv.get(a.adset_id)} clientId={id} canInvestigate={canInvestigate && active} />
                         </td>
                       </tr>
                     );
@@ -178,6 +350,8 @@ async function ClientView({ params, searchParams }: Props) {
             </div>
           )}
         </Card>
+
+        <LocationsCard perf={perf} clientId={id} />
 
         <Card
           title="Daily summary"

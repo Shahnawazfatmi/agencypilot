@@ -1,13 +1,13 @@
 """Agent 1 - Data Sync Agent (code, no AI).
 
-Pulls campaigns, ad sets, ads and daily ad-set insights from Meta into PostgreSQL.
+Pulls campaigns, ad sets, ads, daily insights (per ad set, per ad and per region) from Meta.
 Replaces: opening Ads Manager for every account and exporting numbers by hand.
 """
 import logging
 import uuid
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.audit import audit
@@ -15,7 +15,7 @@ from app.core.config import get_settings
 from app.core.db import utcnow
 from app.meta.base import MetaAuthError, MetaClient, leads_from_actions, to_float, to_int
 from app.meta.factory import client_for_connection
-from app.models import Ad, AdAccount, AdSet, AgentRun, Campaign, DailyInsight, MetaConnection
+from app.models import Ad, AdAccount, AdSet, AgentRun, Campaign, DailyInsight, GeoInsight, MetaConnection
 
 log = logging.getLogger(__name__)
 
@@ -124,14 +124,16 @@ def apply_adset_state(a: AdSet, raw: dict) -> None:
     a.learning_status = (raw.get("learning_stage_info") or {}).get("status")
 
 
-def _sync_insights(db: Session, meta: MetaClient, acct: AdAccount, since: date, until: date) -> int:
+def _sync_insights(db: Session, meta: MetaClient, acct: AdAccount, since: date, until: date,
+                   level: str = "adset") -> int:
+    """Daily rows per ad set (used by the rules) or per ad (used by the Investigator agent)."""
     adsets = {a.meta_adset_id: a for a in db.scalars(select(AdSet).where(AdSet.ad_account_id == acct.id))}
     existing = {
         (r.meta_object_id, r.date): r
         for r in db.scalars(
             select(DailyInsight).where(
                 DailyInsight.ad_account_id == acct.id,
-                DailyInsight.level == "adset",
+                DailyInsight.level == level,
                 DailyInsight.date >= since,
                 DailyInsight.date <= until,
             )
@@ -139,17 +141,18 @@ def _sync_insights(db: Session, meta: MetaClient, acct: AdAccount, since: date, 
     }
     now = utcnow()
     n = 0
-    for raw in meta.get_insights(acct.meta_account_id, "adset", since, until):
+    for raw in meta.get_insights(acct.meta_account_id, level, since, until):
         meta_adset_id = str(raw.get("adset_id"))
+        object_id = meta_adset_id if level == "adset" else str(raw.get("ad_id"))
         day = date.fromisoformat(raw["date_start"])
-        row = existing.get((meta_adset_id, day))
+        row = existing.get((object_id, day))
         if row is None:
             row = DailyInsight(
-                agency_id=acct.agency_id, ad_account_id=acct.id, level="adset",
-                meta_object_id=meta_adset_id, date=day,
+                agency_id=acct.agency_id, ad_account_id=acct.id, level=level,
+                meta_object_id=object_id, date=day,
             )
             db.add(row)
-            existing[(meta_adset_id, day)] = row
+            existing[(object_id, day)] = row
         adset = adsets.get(meta_adset_id)
         row.adset_id = adset.id if adset else None
         row.spend = to_float(raw.get("spend"), 0.0)
@@ -162,6 +165,36 @@ def _sync_insights(db: Session, meta: MetaClient, acct: AdAccount, since: date, 
         n += 1
     db.flush()
     return n
+
+
+def _sync_geo_insights(db: Session, meta: MetaClient, acct: AdAccount, since: date, until: date) -> int:
+    """Daily spend and leads per ad set per region. Replaces the window's rows, so a re-sync is exact."""
+    raw_rows = meta.get_geo_insights(acct.meta_account_id, since, until)  # fetch first: nothing deleted on error
+    adsets = {a.meta_adset_id: a for a in db.scalars(select(AdSet).where(AdSet.ad_account_id == acct.id))}
+    db.execute(delete(GeoInsight).where(GeoInsight.ad_account_id == acct.id, GeoInsight.dimension == "region",
+                                        GeoInsight.date >= since, GeoInsight.date <= until))
+    now = utcnow()
+    merged: dict[tuple[str, date, str], GeoInsight] = {}
+    for raw in raw_rows:
+        meta_adset_id = str(raw.get("adset_id"))
+        location = str(raw.get("region") or "Unknown").strip()[:200] or "Unknown"
+        day = date.fromisoformat(raw["date_start"])
+        key = (meta_adset_id, day, location)
+        row = merged.get(key)
+        if row is None:  # Meta can split one name over two rows; add them up
+            adset = adsets.get(meta_adset_id)
+            row = GeoInsight(agency_id=acct.agency_id, ad_account_id=acct.id, adset_id=adset.id if adset else None,
+                             meta_adset_id=meta_adset_id, date=day, dimension="region", location=location,
+                             spend=0.0, impressions=0, reach=0, clicks=0, leads=0, fetched_at=now)
+            merged[key] = row
+            db.add(row)
+        row.spend = float(row.spend or 0) + to_float(raw.get("spend"), 0.0)
+        row.impressions = (row.impressions or 0) + to_int(raw.get("impressions"), 0)
+        row.reach = (row.reach or 0) + to_int(raw.get("reach"), 0)
+        row.clicks = (row.clicks or 0) + to_int(raw.get("clicks"), 0)
+        row.leads = (row.leads or 0) + leads_from_actions(raw.get("actions"))
+    db.flush()
+    return len(merged)
 
 
 def sync_account(db: Session, acct: AdAccount, *, days: int | None = None, trigger: str = "schedule") -> dict:
@@ -179,9 +212,24 @@ def sync_account(db: Session, acct: AdAccount, *, days: int | None = None, trigg
         until = date.today()
         since = until - timedelta(days=days)
         n_insights = _sync_insights(db, meta, acct, since, until)
+        try:  # per-ad rows only feed the Investigator agent: a failure here must not fail the sync
+            n_ad_insights = _sync_insights(db, meta, acct, since, until, level="ad")
+        except MetaAuthError:
+            raise
+        except Exception as exc:
+            log.warning("Ad-level insights failed for %s: %s", acct.meta_account_id, exc)
+            n_ad_insights = None
+        try:  # region rows only feed the location checks: same rule as above
+            n_geo = _sync_geo_insights(db, meta, acct, since, until)
+        except MetaAuthError:
+            raise
+        except Exception as exc:
+            log.warning("Region insights failed for %s: %s", acct.meta_account_id, exc)
+            n_geo = None
         acct.last_synced_at = utcnow()
         run.status = "completed"
         run.summary = {"account": acct.meta_account_id, **structure, "insight_rows": n_insights,
+                       "ad_insight_rows": n_ad_insights, "geo_insight_rows": n_geo,
                        "since": since.isoformat(), "until": until.isoformat()}
     except MetaAuthError as exc:
         db.rollback()

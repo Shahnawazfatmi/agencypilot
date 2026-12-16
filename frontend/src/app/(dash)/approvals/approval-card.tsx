@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { approveRecommendation, rejectRecommendation } from "@/app/actions";
 import { ActionMessage } from "@/components/client-ui";
+import { AiDiagnosisBox } from "@/components/investigation-ui";
 import { Badge, StatusIcon, btnPrimary, btnSecondary, input } from "@/components/ui";
 import { dateTime, humanize, money, num, pct } from "@/lib/format";
 import type { ActionState, GatewayResult, Recommendation } from "@/lib/types";
@@ -156,6 +157,8 @@ export function ApprovalCard({ rec, canApprove }: { rec: Recommendation; canAppr
         )}
       </div>
 
+      {rec.ai_diagnosis && <AiDiagnosisBox d={rec.ai_diagnosis} />}
+
       <Evidence rec={rec} />
 
       {rejecting && !outcome && (
@@ -202,6 +205,7 @@ export function AdviceItem({ rec }: { rec: Recommendation }) {
       </div>
       <p className="mt-1 font-medium">{rec.title}</p>
       <p className="text-sm text-muted">{rec.reason}</p>
+      {rec.ai_diagnosis && <AiDiagnosisBox d={rec.ai_diagnosis} />}
     </li>
   );
 }

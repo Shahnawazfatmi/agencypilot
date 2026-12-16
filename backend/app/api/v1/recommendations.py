@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.deps import CurrentUser, get_current_user, require_roles
 from app.core.security import APPROVER_ROLES
+from app.api.v1.investigations import diagnoses_for
 from app.gateway.gateway import GatewayError, approve_and_execute, reject
 from app.models import AdSet, Client, Recommendation
 
@@ -18,13 +19,14 @@ class RejectIn(BaseModel):
     note: str | None = None
 
 
-def rec_out(r: Recommendation, client_name: str | None = None, adset_name: str | None = None) -> dict:
+def rec_out(r: Recommendation, client_name: str | None = None, adset_name: str | None = None,
+            diagnosis: dict | None = None) -> dict:
     return {"id": r.id, "client_id": r.client_id, "client": client_name, "adset_id": r.adset_id,
             "adset": adset_name, "action_type": r.action_type, "title": r.title, "reason": r.reason,
             "params": r.params, "evidence": r.evidence, "finding_codes": r.finding_codes,
             "expected_daily_impact": r.expected_daily_impact, "priority": r.priority, "status": r.status,
             "policy_result": r.policy_result, "created_at": r.created_at, "expires_at": r.expires_at,
-            "decided_at": r.decided_at}
+            "decided_at": r.decided_at, "investigation_id": r.investigation_id, "ai_diagnosis": diagnosis}
 
 
 @router.get("")
@@ -40,7 +42,9 @@ def list_recommendations(client_id: uuid.UUID | None = None, status: str | None 
         q = q.where(Recommendation.client_id == client_id)
     if status:
         q = q.where(Recommendation.status.in_(status.split(",")))
-    return [rec_out(r, c, a) for r, c, a in db.execute(q).all()]
+    rows = db.execute(q).all()
+    diagnoses = diagnoses_for(db, user.agency_id, [r for r, _, _ in rows])
+    return [rec_out(r, c, a, diagnoses.get(r.id)) for r, c, a in rows]
 
 
 @router.post("/{rec_id}/approve")

@@ -76,6 +76,42 @@ export type AdSetPerf = {
   qualified_cpl: number | null;
   baseline: { spend: number; leads: number; cpl: number | null; ctr: number | null } | null;
   findings: Finding[];
+  locations: LocationPerf[];
+  location_note: string | null;
+};
+
+/** One region inside an ad set (Meta's estimate of where people were), compared with the rest of that ad set. */
+export type LocationPerf = {
+  location: string;
+  spend: number;
+  impressions: number;
+  clicks: number;
+  leads: number;
+  cpl: number | null;
+  ctr: number | null;
+  share_of_spend: number | null;
+  rest_cpl: number | null;
+  expected_leads: number | null;
+  p_value: number | null;
+  significantly_worse: boolean;
+  protected: boolean;
+  flagged: boolean;
+  wasted_spend: number | null;
+};
+
+/** A region across all ad sets of a client; `flagged_in` lists the ad sets where it is clearly worse. */
+export type ClientLocation = LocationPerf & { flagged_in: string[] };
+
+/** What leads typed as their city, with the sales team's verdicts. Counts only. */
+export type LeadCity = {
+  city: string;
+  leads: number;
+  reviewed: number;
+  qualified: number;
+  junk: number;
+  suspected_junk: number;
+  junk_rate: number | null;
+  qualify_rate: number | null;
 };
 
 export type Performance = {
@@ -86,6 +122,9 @@ export type Performance = {
   totals: Totals;
   baseline_totals: Totals;
   adsets: AdSetPerf[];
+  locations: ClientLocation[];
+  lead_cities: LeadCity[];
+  protected_locations: string[];
 };
 
 export type RecStatus = "pending" | "executed" | "rejected" | "blocked" | "failed" | "expired" | "info";
@@ -111,6 +150,74 @@ export type Recommendation = {
   created_at: string;
   expires_at: string | null;
   decided_at: string | null;
+  investigation_id: string | null;
+  ai_diagnosis: AiDiagnosisBrief | null;
+};
+
+export type Confidence = "low" | "medium" | "high";
+
+/** The Investigator agent's diagnosis shown next to a suggestion (linked, or the latest for that ad set). */
+export type AiDiagnosisBrief = {
+  id: string;
+  root_cause: string | null;
+  root_cause_label: string | null;
+  confidence: Confidence | null;
+  summary: string | null;
+  recommended_action: string | null;
+  action_label: string | null;
+  agrees: boolean;
+  proposed_by_ai: boolean;
+};
+
+export type InvestigationStep = {
+  step: number;
+  tool: string;
+  args: Record<string, unknown>;
+  result?: string;
+  truncated?: boolean;
+};
+
+export type Investigation = {
+  id: string;
+  client_id: string;
+  client: string | null;
+  adset_id: string;
+  adset: string | null;
+  trigger: "auto" | "manual";
+  trigger_codes: string[];
+  status: "running" | "completed" | "failed";
+  root_cause: string | null;
+  root_cause_label: string | null;
+  confidence: Confidence | null;
+  summary: string | null;
+  evidence: string[];
+  recommended_action: string | null;
+  action_label: string | null;
+  action_params: { target?: string | null; budget_change_percent?: number | null; location?: string | null } | null;
+  expected_impact: string | null;
+  watch_next: string | null;
+  outcome: string | null;
+  recommendation_id: string | null;
+  model: string | null;
+  llm_calls: number;
+  tool_calls: number;
+  input_tokens: number;
+  cached_input_tokens: number;
+  output_tokens: number;
+  error: string | null;
+  started_at: string;
+  completed_at: string | null;
+  steps?: InvestigationStep[];
+  codes?: Record<string, string>;
+};
+
+export type InvestigatorStatus = {
+  available: boolean;
+  reason: string | null;
+  used_last_24h: number;
+  max_per_day: number;
+  auto: boolean;
+  cooldown_hours: number;
 };
 
 export type GatewayResult = {
@@ -231,6 +338,7 @@ export type Policy = {
     min_daily_budget: number;
   };
   leads: { phone_country: string; duplicate_window_days: number; allowed_cities: string[] };
+  locations: { enabled: boolean; min_spend_per_location: number; cpl_ratio_to_flag: number; protected_locations: string[] };
   safety: {
     automation_enabled: boolean;
     kill_switch: boolean;
